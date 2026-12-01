@@ -317,12 +317,27 @@ class QsjAuth
     private function currentUrlWithout(string $param): string
     {
         $url   = $this->currentUrl();
-        $clean = preg_replace(
-            '/([?&])' . preg_quote($param, '/') . '=[^&]*(&|$)/',
-            '$1',
-            $url
-        );
-        // Fix trailing ? or & left behind
-        return rtrim(preg_replace('/[?&]$/', '', $clean), '?&');
+        // Split at the query string
+        $parts = parse_url($url);
+        if (!isset($parts['query'])) {
+            return $url;
+        }
+
+        // Parse and rebuild query string without this parameter
+        parse_str($parts['query'], $params);
+        unset($params[$param]);
+
+        // Rebuild URL
+        $result = $parts['scheme'] . '://' . $parts['host'];
+        if (!empty($parts['port'])) {
+            $result .= ':' . $parts['port'];
+        }
+        $result .= $parts['path'] ?? '';
+
+        if (!empty($params)) {
+            $result .= '?' . http_build_query($params, '', '&');
+        }
+
+        return $result;
     }
 }
