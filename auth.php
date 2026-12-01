@@ -205,14 +205,18 @@ class QsjAuth
 
         // QSJ ticket (from login.php OR silent_check.php)
         if (isset($_GET['qsj_ticket'])) {
-            $user = $this->validateTicket((string)$_GET['qsj_ticket']);
+            $ticket_param = $_GET['qsj_ticket'];
+            $ticket = is_array($ticket_param) ? $ticket_param[0] : (string)$ticket_param;
+
+            $user = $this->validateTicket($ticket);
             if ($user !== null && $this->storeLocalSession($user)) {
                 unset($_SESSION['_qsj_not_logged_in']);
-                // Strip ticket from URL and redirect (clean URL)
-                header('Location: ' . $this->currentUrlWithout('qsj_ticket'));
-                exit;
+            } else {
+                $_SESSION['_qsj_not_logged_in'] = true;
             }
             // Invalid / expired ticket -> fall through as unauthenticated
+            header('Location: ' . $this->currentUrlWithout('qsj_ticket'));
+            exit;
         }
 
         // QSJ silent check already ran and confirmed: not logged in
