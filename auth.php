@@ -28,10 +28,19 @@ class QsjAuth
         $this->qsjSilentCheck  = $base . '/silent_check';
         $this->localSessionTtl = $config['local_session_ttl'] ?? 3600;
 
+        // Sites that call session_start() themselves must set these flags on their side
         if (session_status() === PHP_SESSION_NONE) {
             if (isset($config['session_name'])) {
                 session_name($config['session_name']);
             }
+            ini_set('session.use_strict_mode', '1');
+            session_set_cookie_params([
+                'lifetime' => 0,
+                'path'     => '/',
+                'secure'   => $this->isHttps(),
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
             session_start();
         }
     }
@@ -175,6 +184,7 @@ class QsjAuth
     /**
      * Core resolution:
      *   1. Valid local session               -> return user immediately
+     *      (non-GET: also a session expired less than one TTL ago, see below)
      *   2. Incoming qsj_ticket in URL        -> validate, store, clean URL, redirect
      *   3. qsj_not_logged_in flag in URL     -> clean URL, return null (force check done)
      *   4. $force = true, none of the above  -> redirect to silent_check.php (one bounce)
@@ -187,11 +197,16 @@ class QsjAuth
             return $_SESSION['_qsj_user'];
         }
 
+        // Never bounce a form submission through QSJ (the POST body would be lost):
+        // a session that expired less than one TTL ago is still accepted for non-GET requests
+        if (!in_array($_SERVER['REQUEST_METHOD'] ?? 'GET', ['GET', 'HEAD'], true) && $this->hasRecentLocalSession()) {
+            return $_SESSION['_qsj_user'];
+        }
+
         // QSJ ticket (from login.php OR silent_check.php)
         if (isset($_GET['qsj_ticket'])) {
             $user = $this->validateTicket((string)$_GET['qsj_ticket']);
-            if ($user !== null) {
-                $this->storeLocalSession($user);
+            if ($user !== null && $this->storeLocalSession($user)) {
                 unset($_SESSION['_qsj_not_logged_in']);
                 // Strip ticket from URL and redirect (clean URL)
                 header('Location: ' . $this->currentUrlWithout('qsj_ticket'));
@@ -203,6 +218,7 @@ class QsjAuth
         // QSJ silent check already ran and confirmed: not logged in
         //    Clean the flag from the URL and return null.
         if (isset($_GET['qsj_not_logged_in'])) {
+            $this->clearLocalSession(); // the expired user must not get the POST grace either
             $_SESSION['_qsj_not_logged_in'] = true;
             header('Location: ' . $this->currentUrlWithout('qsj_not_logged_in'));
             exit;
@@ -224,10 +240,21 @@ class QsjAuth
             && $_SESSION['_qsj_expires'] > time();
     }
 
-    private function storeLocalSession(array $user): void
+    private function hasRecentLocalSession(): bool
     {
+        return isset($_SESSION['_qsj_user'], $_SESSION['_qsj_expires'])
+            && is_int($_SESSION['_qsj_expires'])
+            && $_SESSION['_qsj_expires'] > time() - $this->localSessionTtl;
+    }
+
+    private function storeLocalSession(array $user): bool
+    {
+        // New session id on login, so a planted (fixated) id never becomes authenticated
+        if (!session_regenerate_id(true)) return false;
+
         $_SESSION['_qsj_user']    = $user;
         $_SESSION['_qsj_expires'] = time() + $this->localSessionTtl;
+        return true;
     }
 
     private function clearLocalSession(): void
@@ -237,10 +264,12 @@ class QsjAuth
 
     /**
      * Call Qui suis-je ? validate endpoint server-to-server and return user array or null.
+     * The service lets QSJ refuse tickets that were issued for another site.
      */
     private function validateTicket(string $ticket): ?array
     {
-        $url = $this->qsjValidate . '?ticket=' . urlencode($ticket);
+        $url = $this->qsjValidate . '?ticket=' . urlencode($ticket)
+             . '&service=' . urlencode($this->currentUrlWithout('qsj_ticket'));
 
         $ctx  = stream_context_create(['http' => [
             'timeout'     => 5,
@@ -269,9 +298,19 @@ class QsjAuth
         exit;
     }
 
+    /**
+     * Scheme seen by the browser. Behind Cloudflare "Flexible" SSL the origin is
+     * reached over http, so X-Forwarded-Proto is checked too.
+     */
+    private function isHttps(): bool
+    {
+        return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https';
+    }
+
     private function currentUrl(): string
     {
-        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $scheme = $this->isHttps() ? 'https' : 'http';
         return $scheme . '://' . $_SERVER['HTTP_HOST'] . $_SERVER['REQUEST_URI'];
     }
 

@@ -97,6 +97,18 @@ they are re-authenticated transparently with no login prompt.
 - Logout calls `qsj.magictintin.fr/logout.php`, which destroys the remember-me cookie/token.
   Local sessions on other sites will expire naturally within their TTL window.
   Set a short TTL (e.g. 300 s) if near-instant cross-site logout is important.
+- Form submissions (non-GET) are never bounced through QSJ, since the POST body would be
+  lost: a local session that expired less than one TTL ago is still accepted for them.
+
+## Sessions
+
+If the module starts the PHP session (no `session_start()` before `new QsjAuth`),
+it sets `HttpOnly`, `SameSite=Lax`, `Secure` (on https) and `session.use_strict_mode`.
+If your site starts the session itself, set those before its own `session_start()`.
+The session id is regenerated on every login.
+
+Tickets are bound to the site they were issued for: the module sends its own URL as
+`service` when validating, and QSJ refuses tickets issued for another origin.
 
 ## Requirements
 
